@@ -1,0 +1,29 @@
+dataset: cifar10
+img_size: 32
+patch_size: 2
+in_chans: 3
+
+# ViT-S/2
+dim: 384
+depth: 12
+num_heads: 6
+mlp_ratio: 4.0
+
+# Optimisation (matches cifar10.yaml exactly except for noise mode)
+batch_size: 64
+epochs: 100
+lr: 1.0e-4
+weight_decay: 0.05
+grad_clip: 1.0
+precision: bf16-mixed
+
+# Inference default
+num_ode_steps: 50
+
+# E8 specifics — Bernoulli switch between global and per-token noise.
+# p_uniform = 0.5 → 50% of training samples see one global t (matches E6's
+# inference distribution), 50% see independent per-token t (matches E7's
+# training distribution).
+p_uniform: 0.5
+
+seed: 42
