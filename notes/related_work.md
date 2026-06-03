@@ -45,6 +45,17 @@ implicitly tracks the correct noise level, which is why a network that never see
 These three analyze only spatially-uniform (per-sample) noise. The mixed-token
 corruption studied here is the heterogeneous-noise axis none of them cover.
 
+**Diffusion Forcing: Next-Token Prediction Meets Full-Sequence Diffusion — Chen
+et al., arXiv:2407.01392.** Trains a sequence model in which every token carries
+its **own independent noise level**, rather than one shared level per sample.
+Diffusion Forcing applies this along the *time* axis of a sequence (e.g. one
+noise level per video frame); the mixed-token corruption here applies the same
+independent-per-element noise-level idea along the *spatial* (token) axis of a
+single image. Both give the same benefit — the model learns to handle inputs
+whose elements have been denoised to different degrees — which is exactly the
+heterogeneity the per-token integrator produces at inference. This is where the
+per-token noise-sampling idea originates.
+
 ## Schedule and weighting
 
 **Flow Matching / Rectified Flow — Lipman et al., arXiv:2210.02747; Liu et al.,

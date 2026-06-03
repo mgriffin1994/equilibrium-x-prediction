@@ -40,6 +40,39 @@ compound super-additively (see *Results*). The final recipe is **E25**.
 
 ---
 
+## Experiment cells (E-numbers)
+
+Every model in this study is an **experiment cell** with a short ID like `E19` or
+`E16-rel`. The ID is the run identifier used in `outputs/`, the `Makefile`
+targets (`make train-e19`), and every table below. IDs are non-contiguous run
+labels — only the cells that are part of the final study appear here; gaps in the
+numbering are intermediate runs that were folded into the cells below. The
+legend:
+
+| Cell | Cond | Recipe | Role in the study |
+|------|:----:|--------|-------------------|
+| **E6** | no | plain x-pred MSE, **global** noise | x-pred MSE baseline; also the spatial-heterogeneity global-train cell. Algebraically an EqM-`(1−t)` variant (see math below). |
+| **E7** | no | plain x-pred MSE, **per-token** noise | spatial-heterogeneity study — per-token training arm |
+| **E8** | no | plain x-pred MSE, **mixed-token** noise | spatial-heterogeneity study — mixed-token training arm |
+| **E12** | yes | FM, full FiLM (+35% params) | flow-matching upper-bound (extra-capacity t-cond baseline) |
+| **E15** | yes | FM slim + mix | flow-matching baseline with mixed-token noise |
+| **E16-orig** | no | EqM target `(1−t)(ε−x)`, plain MSE, global | EqM-paper baseline (residual target) |
+| **E16-rel** / **-soft** / **-mix** | no | x-pred + **empirical** relative weighting (squared / sqrt / sqrt+mix) | alternative weighting arm — divides by the measured `‖z_t−x‖` instead of the analytic `(1−t)` |
+| **E18** | yes | FM slim, global | matched-compute flow-matching baseline |
+| **E19** | no | x-pred + **v-loss** (JiT objective), global | base of the four-ingredient ablation |
+| **E20** | no | x-pred + v-loss, **sqrt** analytic denominator | NaN-fragility check (sqrt v-loss) |
+| **E21** | no | v-loss **+ mix** | ablation: add mixed-token noise to E19 |
+| **E22** | no | v-loss **+ logit-normal** | ablation: add logit-normal `t` to E19 |
+| **E23** | yes | FM slim **+ logit-normal** | strongest time-conditioned baseline |
+| **E24** | yes | JiT: x-pred + v-loss + **t-cond**, global | isolates time-conditioning vs E19 (same loss/noise/`t`) |
+| **E25** | **no** | x-pred + v-loss **+ mix + logit-normal** | **final no-conditioning recipe** |
+| **E26** | no | sqrt-empirical + mix + logit-normal | empirical-weighting counterpart to E25 |
+
+"Cond" = time conditioning (slim FiLM, `t_embed_dim=32`). `make` targets and
+per-cell eval commands are in [`notes/experiments.md`](notes/experiments.md).
+
+---
+
 ## The math: from EqM to x-pred + v-loss (and why no time conditioning is needed)
 
 All four models use the rectified-flow linear-interpolation schedule. With `t=1`
@@ -83,9 +116,9 @@ and the MSE losses are *algebraically the same object*:
 L_EqM = ‖g_θ(z_t) − (z_t − x)‖² = ‖(z_t − f_θ) − (z_t − x)‖² = ‖f_θ(z_t) − x‖² = L_xpred
 ```
 
-Plain x-prediction MSE and `c(t)=1−t` EqM MSE are **the same loss** — our early
-"x-pred" cells (E6) were a hidden EqM variant. What changes is the *inductive
-bias of the output*: the residual target `z_t − x = (1−t)(ε−x)` is a
+Plain x-prediction MSE and `c(t)=1−t` EqM MSE are **the same loss** — the plain
+x-pred MSE cell (E6) is algebraically an EqM variant. What changes is the
+*inductive bias of the output*: the residual target `z_t − x = (1−t)(ε−x)` is a
 full-dimensional, noise-like vector whose magnitude scales with `(1−t)`; the
 x-pred target `x` lives on the low-dimensional image manifold and has
 `t`-independent magnitude. This is JiT's "let the network output a clean image"
@@ -145,44 +178,58 @@ time-conditioned baselines.
 
 ## Why each ingredient helps
 
-**1. x-prediction reparameterization.** Predict the clean image, not the
-noise-residual. Output sits on the data manifold (low effective dimension),
-target magnitude is independent of the noise level, and the network's job is
-always the well-posed "produce a clean image." Algebraically identical to
-EqM-`(1−t)`, so no expressivity is traded away — purely a better-conditioned
-parameterization.
+**1. x-prediction reparameterization** — predict the clean image, not the
+noise-residual.
 
-**2. v-loss (`1/(1−t)²` weighting).** Restores scale-invariance: asks for
-constant fractional accuracy across all noise levels and measures it in the exact
-velocity the sampler consumes. On global noise this beats the alternative
-*empirical* relative weighting (divide by the measured `‖z_t−x‖`) by **6.8 FID**
-(45.3 vs 52.1), because the analytic `(1−t)` denominator drops the noisy
-`‖ε−x‖` magnitude factor that is pure variance under global corruption.
+- Output sits on the data manifold (low effective dimension).
+- Target magnitude is independent of the noise level.
+- The network's job is always the well-posed "produce a clean image."
+- Algebraically identical to EqM-`(1−t)`, so no expressivity is traded away —
+  purely a better-conditioned parameterization.
+
+**2. v-loss (`1/(1−t)²` weighting)** — restore scale-invariance.
+
+- Asks for constant *fractional* accuracy across all noise levels, and measures
+  the error in the exact velocity the sampler consumes.
+- On global noise this beats the alternative *empirical* relative weighting
+  (divide by the measured `‖z_t−x‖`) by **6.8 FID** (45.3 vs 52.1).
+- Why: the analytic `(1−t)` denominator drops the noisy `‖ε−x‖` magnitude factor,
+  which is pure variance under global corruption.
 
 **3. mixed-token noise — the partial-denoising argument.** Under pure global-`t`
-training every patch of an image always shares one noise level. But that is *not*
-the input distribution the sampler produces: during Euler integration each token's
-residual collapses at its own pace — the τ-scan below shows per-token residuals
-spanning a wide p10–p90 band at *every* step — so mid-trajectory an image is
-genuinely **heterogeneous**: some patches near-clean, others still noisy. A
-globally-trained model has never seen "patch A at `t≈0.9`, patch B at `t≈0.3` in
-the same image," yet that is exactly what the integrator feeds it, and what any
-**partially-noised / inpainting-like** input looks like. Mixed-token noise
-(Bernoulli-½ per sample: half the batch globally corrupted, half per-token)
-exposes the model to spatially-varying noise so it is robust when different
-regions denoise at different rates. It also **regularizes**: pure-global
-flow-matching reproducibly diverges late in training (loss 0.18→1.25 around
-epoch 85), mixed-noise stays stable.
+training every patch of an image always shares one noise level — but that is
+*not* the input distribution the sampler produces.
 
-**4. logit-normal timestep sampling.** Sample `t = σ(𝒩(μ,σ²))` instead of
-`U(0,1)`, concentrating training mass in the mid-noise regime where the learning
-signal is richest and steering it **away from the `t→1` corner** where the
-clamped `1/(1−t)²` weight would otherwise waste gradient. It composes cleanly
-with the v-loss because both are functions of the *schedule* — adding **−3.2 FID**
-on top of mixed noise. (Notably it *hurts* the empirical relative loss by +0.7,
-because that denominator `∝(1−t)` already adapts to `t`; re-shaping the sampling
-distribution on top of it double-counts the schedule. This is the principled
-reason logit-normal belongs specifically with the analytic v-loss.)
+- During Euler integration each token's residual collapses at its own pace — the
+  τ-scan below shows per-token residuals spanning a wide p10–p90 band at *every*
+  step — so mid-trajectory an image is genuinely **heterogeneous**: some patches
+  near-clean, others still noisy.
+- A globally-trained model has never seen "patch A at `t≈0.9`, patch B at `t≈0.3`
+  in the same image," yet that is exactly what the integrator feeds it, and what
+  any **partially-noised / inpainting-like** input looks like.
+- **Fix:** mixed-token noise (Bernoulli-½ per sample — half the batch globally
+  corrupted, half per-token) exposes the model to spatially-varying noise so it
+  is robust when different regions denoise at different rates.
+- **Origin of the idea:** sampling an **independent noise level per element**
+  comes from Diffusion Forcing (Chen et al., 2407.01392), which assigns each
+  frame its own noise level along the *time* axis of a video; here the same
+  per-element noise-level sampling is applied along the *spatial* (token) axis of
+  an image, for the same benefit.
+- **Bonus — regularization:** pure-global flow-matching reproducibly diverges
+  late in training (loss 0.18→1.25 around epoch 85); mixed-noise stays stable.
+
+**4. logit-normal timestep sampling** — sample `t = σ(𝒩(μ,σ²))` instead of
+`U(0,1)`.
+
+- Concentrates training mass in the mid-noise regime where the learning signal
+  is richest, and steers **away from the `t→1` corner** where the clamped
+  `1/(1−t)²` weight would otherwise waste gradient.
+- Composes cleanly with the v-loss because both are functions of the *schedule* —
+  adding **−3.2 FID** on top of mixed noise.
+- Notably it *hurts* the empirical relative loss by +0.7: that denominator
+  `∝(1−t)` already adapts to `t`, so re-shaping the sampling distribution on top
+  of it double-counts the schedule. This is the principled reason logit-normal
+  belongs specifically with the **analytic** v-loss.
 
 ---
 
@@ -237,6 +284,29 @@ spends the model's capacity where that support is most learnable.
 **Time-conditioning is worth only ~1.85 FID** at this scale: the cleanest
 isolation is E24 (t-cond) 43.5 vs E19 (no-cond, same loss/noise/`t`) 45.3.
 
+### Sampler: energy-descent vs Euler (E6, NFE=50)
+
+EqM's native sampler is energy-gradient-descent `z ← (1−η)z + η·f(z)`. At a fixed
+step budget it underperforms plain Euler integration of the flow ODE, at every
+setting tried:
+
+| Sampler | Setting | FID ↓ |
+|---------|---------|------:|
+| **Euler ODE** | — | **65.2** |
+| energy-GD | η=0.10, μ=0.0 | 74.8 |
+| energy-GD | η=0.10, μ=0.3 (NAG) | 76.2 |
+| energy-GD | η=0.20 | 103.1 |
+| energy-GD | η=0.05 | 147.3 |
+| energy-GD | η=0.50 | 318.0 |
+
+- The `1/(1−t)` Euler velocity is the correct rectified-flow field for the
+  linear-interpolation schedule.
+- A constant-`η` energy step leaves the trajectory off-distribution: it either
+  under-converges (small η) or over-shoots (large η).
+- NAG momentum does not help (see `notes/derivation.md` §8).
+
+All other tables use the Euler sampler.
+
 ---
 
 ## NFE behaviour
@@ -267,9 +337,9 @@ Each row is one model; columns are NFE ∈ {1, 5, 10, 25, 50, 100}. Left edge
 
 ## Spatial-heterogeneity study (E6–E8)
 
-The repo's original pivot isolated mixed-token noise on plain x-pred MSE (before
-the v-loss / logit-normal additions). 50K samples, 50-step integration, FID vs
-the 50K CIFAR-10 train set:
+This study isolates mixed-token noise on plain x-pred MSE, without the v-loss or
+logit-normal ingredients. 50K samples, 50-step integration, FID vs the 50K
+CIFAR-10 train set:
 
 | Train ↓ / Infer → | global | per-token |
 |---|---|---|
@@ -373,3 +443,4 @@ pytest tests/                                     # 75 passing
 - Sun et al., *Is Noise Conditioning Necessary for Denoising Generative Models?* [arXiv:2502.13129](https://arxiv.org/abs/2502.13129)
 - Sahraee-Ardakan et al., *The Geometry of Noise: Why Diffusion Models Don't Need Noise Conditioning*. [arXiv:2602.18428](https://arxiv.org/abs/2602.18428)
 - Karras et al., *Elucidating the Design Space of Diffusion-Based Generative Models* (EDM). [arXiv:2206.00364](https://arxiv.org/abs/2206.00364)
+- Chen et al., *Diffusion Forcing: Next-Token Prediction Meets Full-Sequence Diffusion*. [arXiv:2407.01392](https://arxiv.org/abs/2407.01392) — source of the independent-per-element noise level idea (per-frame along the time axis; applied here per-token along the spatial axis).
